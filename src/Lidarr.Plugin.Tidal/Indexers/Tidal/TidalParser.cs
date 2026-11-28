@@ -237,13 +237,26 @@ namespace NzbDrone.Core.Indexers.Tidal
                 }
             }
 
-            // Fast mode: if there are zero good matches, hand over the top 50 raw results
+            // Fast mode: if there are zero exact artist+album matches, prefer artist-matched albums
+            // before falling back to a small slice of raw results (avoids dumping unrelated artists).
             if (matchedEntries.Count == 0 && strategy != TidalSearchStrategy.Comprehensive)
             {
-                _logger.Trace("No matches found, falling back to top 50 raw results");
-                foreach (var album in allAlbums.Take(50))
+                var artistMatched = allAlbums.Where(a => MatchArtistNames(candidateArtists, a)).Take(50).ToArray();
+                if (artistMatched.Length > 0)
                 {
-                    matchedEntries.Add((album, null, false));
+                    _logger.Trace($"No exact album matches found, falling back to {artistMatched.Length} artist-matched albums");
+                    foreach (var album in artistMatched)
+                    {
+                        matchedEntries.Add((album, null, false));
+                    }
+                }
+                else
+                {
+                    _logger.Trace("No artist or album matches found, falling back to top 15 raw results");
+                    foreach (var album in allAlbums.Take(15))
+                    {
+                        matchedEntries.Add((album, null, false));
+                    }
                 }
             }
 
@@ -325,11 +338,34 @@ namespace NzbDrone.Core.Indexers.Tidal
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            if (criteria is AlbumSearchCriteria albumCriteria &&
-                !string.IsNullOrWhiteSpace(albumCriteria.AlbumTitle) &&
-                seen.Add(albumCriteria.AlbumTitle))
+            void AddTitle(string title)
             {
-                titles.Add(albumCriteria.AlbumTitle);
+                if (string.IsNullOrWhiteSpace(title))
+                {
+                    return;
+                }
+
+                if (seen.Add(title))
+                {
+                    titles.Add(title);
+                }
+
+                // Support double-A-side singles like "IRIS OUT / JANE DOE"
+                if (title.Contains(" / ", StringComparison.Ordinal))
+                {
+                    foreach (var part in title.Split(" / ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        if (part.Length >= 3 && seen.Add(part))
+                        {
+                            titles.Add(part);
+                        }
+                    }
+                }
+            }
+
+            if (criteria is AlbumSearchCriteria albumCriteria)
+            {
+                AddTitle(albumCriteria.AlbumTitle);
             }
 
             if (criteria.Albums != null)
@@ -341,20 +377,14 @@ namespace NzbDrone.Core.Indexers.Tidal
                         continue;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(album.Title) && seen.Add(album.Title))
-                    {
-                        titles.Add(album.Title);
-                    }
+                    AddTitle(album.Title);
 
                     var releases = album.AlbumReleases?.Value;
                     if (releases != null)
                     {
                         foreach (var release in releases)
                         {
-                            if (!string.IsNullOrWhiteSpace(release?.Title) && seen.Add(release.Title))
-                            {
-                                titles.Add(release.Title);
-                            }
+                            AddTitle(release?.Title);
                         }
                     }
                 }
