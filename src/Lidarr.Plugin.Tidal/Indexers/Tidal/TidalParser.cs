@@ -141,7 +141,7 @@ namespace NzbDrone.Core.Indexers.Tidal
                         {
                             albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(metadataMatch.Title, tidalAlbum.Title);
                         }
-                        else if (titleMatch && !combinedAdded && !isDoubleASide)
+                        else if (titleMatch && !combinedAdded && (!isDoubleASide || tidalAlbum.Title?.Contains(" / ", StringComparison.Ordinal) == true))
                         {
                             albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(albumCriteria.AlbumTitle, tidalAlbum.Title);
                         }
@@ -285,7 +285,10 @@ namespace NzbDrone.Core.Indexers.Tidal
                     {
                         albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(entry.MetadataMatch.Title, entry.Album.Title);
                     }
-                    else if (!combinedAdded && !isDoubleASide && albumCriteria != null && TidalMetadataMatcher.MatchAlbumTitles(candidateAlbums, entry.Album.Title))
+                    else if (!combinedAdded &&
+                             albumCriteria != null &&
+                             (!isDoubleASide || entry.Album.Title?.Contains(" / ", StringComparison.Ordinal) == true) &&
+                             TidalMetadataMatcher.MatchAlbumTitles(candidateAlbums, entry.Album.Title))
                     {
                         albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(albumCriteria.AlbumTitle, entry.Album.Title);
                     }
@@ -382,7 +385,7 @@ namespace NzbDrone.Core.Indexers.Tidal
                         {
                             albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(metadataMatch.Title, album.Title);
                         }
-                        else if (!isDoubleASide)
+                        else if (!isDoubleASide || album.Title?.Contains(" / ", StringComparison.Ordinal) == true)
                         {
                             albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(albumCriteria.AlbumTitle, album.Title);
                         }
