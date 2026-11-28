@@ -144,8 +144,11 @@ output/*
 .DS_Store
 
 _start
-_temp_*/**/*
+_temp
 
 ## Merge any idea folder
 */**/.idea
 *.iml
+
+# Direnv
+.direnv
