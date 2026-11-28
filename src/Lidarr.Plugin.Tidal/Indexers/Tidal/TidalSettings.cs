@@ -24,8 +24,8 @@ namespace NzbDrone.Core.Indexers.Tidal
         [FieldDefinition(0, Label = "Redirect Url", Type = FieldType.Textbox)]
         public string RedirectUrl { get; set; } = "";
 
-        [FieldDefinition(1, Label = "Config Path", Type = FieldType.Path, HelpText = "This is the directory where you account's information is stored so that it can be reloaded later.")]
-        public string ConfigPath { get; set; } = "";
+        [FieldDefinition(1, Label = "Config Path", Type = FieldType.Path, HelpText = "Directory where your account's session is stored so it can be reloaded later. Defaults to Lidarr's app data folder.")]
+        public string ConfigPath { get; set; } = TidalAPI.DefaultConfigPath;
 
         [FieldDefinition(2, Type = FieldType.Select, SelectOptions = typeof(TidalSearchStrategy), Label = "Search Strategy", HelpText = "How aggressively to search Tidal. Fast minimizes API calls and is suitable for most use cases. Comprehensive is very noisy and potentially very slow.")]
         public int SearchStrategy { get; set; } = 0;

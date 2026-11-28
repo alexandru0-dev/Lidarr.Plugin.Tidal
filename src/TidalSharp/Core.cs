@@ -9,17 +9,27 @@ public class TidalClient
 {
     public TidalClient(string? dataDir, IHttpClient httpClient)
     {
-        _dataPath = dataDir;
-        _userJsonPath = _dataPath == null ? null : Path.Combine(_dataPath, "lastUser.json");
-
-        if (_dataPath != null && !Directory.Exists(_dataPath))
-            Directory.CreateDirectory(_dataPath);
+        UpdateDataDir(dataDir);
 
         _httpClient = httpClient;
 
         _session = new(_httpClient);
         API = new(_httpClient, _session);
         Downloader = new(_httpClient, API, _session);
+    }
+
+    public void UpdateDataDir(string? dataDir)
+    {
+        if (string.Equals(_dataPath, dataDir, StringComparison.Ordinal))
+            return;
+
+        _dataPath = dataDir;
+        _userJsonPath = _dataPath == null ? null : Path.Combine(_dataPath, "lastUser.json");
+
+        if (_dataPath != null && !Directory.Exists(_dataPath))
+            Directory.CreateDirectory(_dataPath);
+
+        ActiveUser?.UpdateJsonPath(_userJsonPath);
     }
 
     public API API { get; init; }

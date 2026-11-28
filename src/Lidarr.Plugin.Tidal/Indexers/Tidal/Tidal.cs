@@ -1,6 +1,9 @@
 using System;
+using System.IO;
 using NLog;
 using NzbDrone.Common.Cache;
+using NzbDrone.Common.EnvironmentInfo;
+using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Http;
 using NzbDrone.Core.Configuration;
 using NzbDrone.Core.Download.Clients.Tidal;
@@ -21,6 +24,7 @@ namespace NzbDrone.Core.Indexers.Tidal
         private readonly ITidalProxy _tidalProxy;
 
         public Tidal(ITidalProxy tidalProxy,
+            IAppFolderInfo appFolderInfo,
             IHttpClient httpClient,
             IIndexerStatusService indexerStatusService,
             IConfigService configService,
@@ -29,13 +33,21 @@ namespace NzbDrone.Core.Indexers.Tidal
             : base(httpClient, indexerStatusService, configService, parsingService, logger)
         {
             _tidalProxy = tidalProxy;
+
+            var defaultConfigPath = Path.Combine(appFolderInfo.GetAppDataPath(), "tidal");
+            TidalAPI.DefaultConfigPath = defaultConfigPath;
+            TidalAPI.Initialize(defaultConfigPath, httpClient, logger);
         }
 
         public override IIndexerRequestGenerator GetRequestGenerator()
         {
-            if (!string.IsNullOrEmpty(Settings.ConfigPath))
+            var configPath = string.IsNullOrWhiteSpace(Settings.ConfigPath)
+                ? TidalAPI.DefaultConfigPath
+                : Settings.ConfigPath;
+
+            if (!string.IsNullOrEmpty(configPath))
             {
-                TidalAPI.Initialize(Settings.ConfigPath, _httpClient, _logger);
+                TidalAPI.Initialize(configPath, _httpClient, _logger);
                 try
                 {
                     var loginTask = TidalAPI.Instance.Client.Login(Settings.RedirectUrl);

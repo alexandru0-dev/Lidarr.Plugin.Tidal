@@ -11,11 +11,20 @@ namespace NzbDrone.Plugin.Tidal
     public class TidalAPI
     {
         public static TidalAPI Instance { get; private set; }
+        public static string DefaultConfigPath { get; set; } = "";
 
         public static void Initialize(string configDir, IHttpClient httpClient, Logger logger)
         {
             if (Instance != null)
+            {
+                if (!string.IsNullOrWhiteSpace(configDir))
+                {
+                    Instance._client.UpdateDataDir(configDir);
+                }
+
                 return;
+            }
+
             Instance = new TidalAPI(configDir, httpClient);
         }
 
