@@ -87,14 +87,17 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
         {
             List<Task> tasks = new();
             using SemaphoreSlim semaphore = new(3, 3);
-            foreach (var (trackId, trackSize) in _tracks)
+            var isCombined = _tidalUrls.Count > 1;
+            for (var index = 0; index < _tracks.Length; index++)
             {
+                var (trackId, trackSize) = _tracks[index];
+                var combinedTrackNumber = isCombined ? index + 1 : (int?)null;
                 tasks.Add(Task.Run(async () =>
                 {
                     await semaphore.WaitAsync(cancellation);
                     try
                     {
-                        await DoTrackDownload(trackId, settings, logger, cancellation);
+                        await DoTrackDownload(trackId, settings, logger, combinedTrackNumber, cancellation);
                         if (settings.DownloadDelay)
                         {
                             var delay = (float)Random.Shared.NextDouble() * (settings.DownloadDelayMax - settings.DownloadDelayMin) + settings.DownloadDelayMin;
@@ -137,9 +140,16 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
             }
         }
 
-        private async Task DoTrackDownload(string track, TidalSettings settings, Logger logger, CancellationToken cancellation = default)
+        private async Task DoTrackDownload(string track, TidalSettings settings, Logger logger, int? combinedTrackNumber = null, CancellationToken cancellation = default)
         {
             var page = await TidalAPI.Instance.Client.API.GetTrack(track, cancellation);
+            if (combinedTrackNumber.HasValue)
+            {
+                page = (JObject)page.DeepClone();
+                page["trackNumber"] = combinedTrackNumber.Value;
+                page["volumeNumber"] = 1;
+            }
+
             var songTitle = API.CompleteTitleFromPage(page);
             var artistName = page["artist"]!["name"]!.ToString();
             var albumTitle = page["album"]!["title"]!.ToString();
@@ -190,6 +200,17 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
             }
 
             await TidalAPI.Instance.Client.Downloader.ApplyMetadataToFile(track, outPath, MediaResolution.s640, plainLyrics, token: cancellation);
+
+            if (combinedTrackNumber.HasValue)
+            {
+                using var tagFile = TagLib.File.Create(outPath);
+                tagFile.Tag.Track = (uint)combinedTrackNumber.Value;
+                tagFile.Tag.TrackCount = (uint)_tracks.Length;
+                tagFile.Tag.Disc = 1;
+                tagFile.Tag.DiscCount = 1;
+                tagFile.Tag.Album = Title;
+                tagFile.Save();
+            }
 
             if (syncLyrics != null)
                 await CreateLrcFile(Path.Combine(outDir, MetadataUtilities.GetFilledTemplate("%volume% - %track% - %title%.%ext%", "lrc", page, _tidalAlbum)), syncLyrics);
