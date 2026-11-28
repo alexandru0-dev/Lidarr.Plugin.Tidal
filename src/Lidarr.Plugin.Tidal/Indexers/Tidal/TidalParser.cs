@@ -140,6 +140,8 @@ namespace NzbDrone.Core.Indexers.Tidal
                 var candidateTitles = GetCandidateAlbumTitles(criteria);
                 var matchedAny = false;
 
+                var combinedAdded = TryAddCombinedSplitAlbumReleases(criteria, albumCriteria, allAlbums, torrentInfos);
+
                 foreach (var tidalAlbum in allAlbums)
                 {
                     var titleMatch = candidateTitles.Count > 0 && MatchAlbumTitles(candidateTitles, tidalAlbum.Title);
@@ -154,7 +156,7 @@ namespace NzbDrone.Core.Indexers.Tidal
                     {
                         var artistOverride = GetArtistOverrideIfNeeded(criteria, tidalAlbum);
                         string albumOverride = null;
-                        if (titleMatch || metadataMatch != null)
+                        if (!combinedAdded && (titleMatch || metadataMatch != null))
                         {
                             albumOverride = GetAlbumOverrideIfNeeded(metadataMatch?.Title ?? albumCriteria.AlbumTitle, tidalAlbum.Title);
                         }
@@ -280,6 +282,13 @@ namespace NzbDrone.Core.Indexers.Tidal
                 }
             }
 
+            var combinedAdded = albumCriteria != null &&
+                                TryAddCombinedSplitAlbumReleases(
+                                    criteria,
+                                    albumCriteria,
+                                    allAlbums.Where(a => MatchArtistNames(candidateArtists, a)).ToArray(),
+                                    torrentInfos);
+
             foreach (var entry in matchedEntries)
             {
                 string artistOverride = null;
@@ -292,7 +301,7 @@ namespace NzbDrone.Core.Indexers.Tidal
                     {
                         albumOverride = GetAlbumOverrideIfNeeded(entry.MetadataMatch.Title, entry.Album.Title);
                     }
-                    else if (albumCriteria != null && MatchAlbumTitles(candidateAlbums, entry.Album.Title))
+                    else if (!combinedAdded && albumCriteria != null && MatchAlbumTitles(candidateAlbums, entry.Album.Title))
                     {
                         albumOverride = GetAlbumOverrideIfNeeded(albumCriteria.AlbumTitle, entry.Album.Title);
                     }
@@ -609,6 +618,120 @@ namespace NzbDrone.Core.Indexers.Tidal
             var normTidal = NormalizeForMatch(tidalAlbumTitle);
             var score = Math.Max(normLidarr.FuzzyMatch(normTidal), normTidal.FuzzyContains(normLidarr));
             return score >= 0.7 ? null : lidarrAlbumTitle;
+        }
+
+        private bool TryAddCombinedSplitAlbumReleases(
+            SearchCriteriaBase criteria,
+            AlbumSearchCriteria albumCriteria,
+            TidalSearchResponse.Album[] artistAlbums,
+            List<ReleaseInfo> torrentInfos)
+        {
+            if (albumCriteria == null ||
+                string.IsNullOrWhiteSpace(albumCriteria.AlbumTitle) ||
+                !albumCriteria.AlbumTitle.Contains(" / ", StringComparison.Ordinal) ||
+                artistAlbums == null ||
+                artistAlbums.Length < 2)
+            {
+                return false;
+            }
+
+            var parts = albumCriteria.AlbumTitle
+                .Split(" / ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(p => p.Length >= 3)
+                .ToArray();
+
+            if (parts.Length < 2)
+            {
+                return false;
+            }
+
+            // If Tidal already has a single album matching the full combined title, no need to synthesize one
+            if (artistAlbums.Any(a => MatchAlbumTitles(new[] { albumCriteria.AlbumTitle }, a.Title)))
+            {
+                return false;
+            }
+
+            var selectedAlbums = new List<TidalSearchResponse.Album>();
+            var usedIds = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var part in parts)
+            {
+                var match = artistAlbums
+                    .Where(a => a != null && !usedIds.Contains(a.Id) && MatchAlbumTitles(new[] { part }, a.Title))
+                    .OrderByDescending(a => a.MediaMetadata?.Tags?.Contains("HIRES_LOSSLESS") == true ? 2 :
+                                            a.MediaMetadata?.Tags?.Contains("LOSSLESS") == true ? 1 : 0)
+                    .ThenByDescending(a => a.Duration)
+                    .FirstOrDefault();
+
+                if (match == null)
+                {
+                    return false;
+                }
+
+                usedIds.Add(match.Id);
+                selectedAlbums.Add(match);
+            }
+
+            var commonQualities = new List<AudioQuality> { AudioQuality.LOW, AudioQuality.HIGH };
+            var allHiRes = selectedAlbums.All(a => a.MediaMetadata?.Tags?.Contains("HIRES_LOSSLESS") == true);
+            var allLossless = selectedAlbums.All(a =>
+                a.MediaMetadata?.Tags?.Contains("HIRES_LOSSLESS") == true ||
+                a.MediaMetadata?.Tags?.Contains("LOSSLESS") == true);
+            var anyMqa = selectedAlbums.Any(a =>
+                a.MediaMetadata?.Tags?.Contains("MQA") == true &&
+                a.MediaMetadata?.Tags?.Contains("HIRES_LOSSLESS") != true);
+
+            if (allHiRes)
+            {
+                commonQualities.Add(AudioQuality.LOSSLESS);
+                commonQualities.Add(AudioQuality.HI_RES_LOSSLESS);
+            }
+            else if (allLossless && (!anyMqa || !(Settings?.ExcludeMqa ?? false)))
+            {
+                commonQualities.Add(AudioQuality.LOSSLESS);
+            }
+
+            var artistName = !string.IsNullOrWhiteSpace(criteria?.Artist?.Name)
+                ? criteria.Artist.Name
+                : (selectedAlbums[0].Artists?.FirstOrDefault()?.Name ?? "Unknown Artist");
+
+            var publishDate = DateTime.UtcNow;
+            var year = 0;
+            foreach (var a in selectedAlbums)
+            {
+                if (TryParseTidalReleaseDate(a, out var d))
+                {
+                    publishDate = d;
+                    year = d.Year;
+                    break;
+                }
+            }
+
+            var combinedDownloadUrl = string.Join("|", selectedAlbums.Select(a => a.Url));
+            var combinedIds = string.Join("-", selectedAlbums.Select(a => a.Id));
+            var totalDuration = selectedAlbums.Sum(a => a.Duration);
+            var anyExplicit = selectedAlbums.Any(a => a.Explicit);
+
+            foreach (var bitrate in commonQualities)
+            {
+                var synthetic = new TidalSearchResponse.Album
+                {
+                    Id = $"combo-{combinedIds}",
+                    Title = albumCriteria.AlbumTitle,
+                    Duration = totalDuration,
+                    Explicit = anyExplicit,
+                    Url = combinedDownloadUrl,
+                    ReleaseDate = year > 0 ? publishDate.ToString("yyyy-MM-dd") : null,
+                    Artists = selectedAlbums[0].Artists
+                };
+
+                var release = ToReleaseInfo(synthetic, bitrate, artistName, albumCriteria.AlbumTitle, anyMqa && bitrate == AudioQuality.LOSSLESS);
+                release.InfoUrl = selectedAlbums[0].Url;
+                torrentInfos.Add(release);
+            }
+
+            _logger.Trace($"Synthesized combined release for '{albumCriteria.AlbumTitle}' from {selectedAlbums.Count} Tidal singles ({combinedIds})");
+            return true;
         }
 
         private IEnumerable<ReleaseInfo> ProcessAlbumResult(TidalSearchResponse.Album result, string artistOverride = null, string albumOverride = null)

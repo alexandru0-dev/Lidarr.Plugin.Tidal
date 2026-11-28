@@ -31,7 +31,16 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
             DownloadItem item = null;
             if (url.Contains("tidal", StringComparison.CurrentCultureIgnoreCase))
             {
-                if (TidalURL.TryParse(url, out var tidalUrl))
+                var parsedUrls = new List<TidalURL>();
+                foreach (var part in url.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (TidalURL.TryParse(part, out var tidalUrl))
+                    {
+                        parsedUrls.Add(tidalUrl);
+                    }
+                }
+
+                if (parsedUrls.Count > 0)
                 {
                     item = new()
                     {
@@ -39,7 +48,7 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
                         Status = DownloadItemStatus.Queued,
                         Bitrate = quality,
                         RemoteAlbum = remoteAlbum,
-                        _tidalUrl = tidalUrl,
+                        _tidalUrls = parsedUrls,
                     };
 
                     await item.SetTidalData();
@@ -71,7 +80,7 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
         public string Message { get; private set; }
 
         private (string id, int chunks)[] _tracks;
-        private TidalURL _tidalUrl;
+        private List<TidalURL> _tidalUrls;
         private JObject _tidalAlbum;
 
         public async Task DoDownload(TidalSettings settings, Logger logger, CancellationToken cancellation = default)
@@ -250,26 +259,58 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
 
         private async Task SetTidalData(CancellationToken cancellation = default)
         {
-            if (_tidalUrl.EntityType != EntityType.Album)
+            if (_tidalUrls == null || _tidalUrls.Count == 0 || _tidalUrls.Any(u => u.EntityType != EntityType.Album))
                 throw new InvalidOperationException();
 
-            var album = await TidalAPI.Instance.Client.API.GetAlbum(_tidalUrl.Id, cancellation);
-            var albumTracks = await TidalAPI.Instance.Client.API.GetAlbumTracks(_tidalUrl.Id, cancellation);
+            var combinedTracks = new List<(string id, int chunks)>();
+            var seenTrackIds = new HashSet<string>(StringComparer.Ordinal);
+            JObject firstAlbum = null;
+            var albumTitles = new List<string>();
+            var anyExplicit = false;
 
-            var tracksTasks = albumTracks["items"]!.Select(async t =>
+            foreach (var tidalUrl in _tidalUrls)
             {
-                var chunks = await TidalAPI.Instance.Client.Downloader.GetChunksInTrack(t["id"]!.ToString(), Bitrate, cancellation);
-                return (t["id"]!.ToString(), chunks);
-            }).ToArray();
+                var album = await TidalAPI.Instance.Client.API.GetAlbum(tidalUrl.Id, cancellation);
+                var albumTracks = await TidalAPI.Instance.Client.API.GetAlbumTracks(tidalUrl.Id, cancellation);
 
-            var tracks = await Task.WhenAll(tracksTasks);
-            _tracks ??= tracks;
+                firstAlbum ??= (JObject)album.DeepClone();
+                var title = album["title"]?.ToString();
+                if (!string.IsNullOrWhiteSpace(title))
+                {
+                    albumTitles.Add(title);
+                }
 
-            _tidalAlbum = album;
+                if (album["explicit"]?.Value<bool>() == true)
+                {
+                    anyExplicit = true;
+                }
 
-            Title = album["title"]!.ToString();
-            Artist = album["artist"]!["name"]!.ToString();
-            Explicit = album["explicit"]!.Value<bool>();
+                var tracksTasks = albumTracks["items"]!
+                    .Select(t => t["id"]!.ToString())
+                    .Where(id => seenTrackIds.Add(id))
+                    .Select(async id =>
+                    {
+                        var chunks = await TidalAPI.Instance.Client.Downloader.GetChunksInTrack(id, Bitrate, cancellation);
+                        return (id, chunks);
+                    }).ToArray();
+
+                combinedTracks.AddRange(await Task.WhenAll(tracksTasks));
+            }
+
+            _tracks ??= combinedTracks.ToArray();
+            _tidalAlbum = firstAlbum!;
+
+            if (_tidalUrls.Count > 1)
+            {
+                var combinedTitle = !string.IsNullOrWhiteSpace(RemoteAlbum?.Release?.Album)
+                    ? RemoteAlbum.Release.Album
+                    : string.Join(" / ", albumTitles);
+                _tidalAlbum["title"] = combinedTitle;
+            }
+
+            Title = _tidalAlbum["title"]!.ToString();
+            Artist = _tidalAlbum["artist"]!["name"]!.ToString();
+            Explicit = anyExplicit;
             TotalSize = _tracks.Sum(t => t.chunks);
         }
 
