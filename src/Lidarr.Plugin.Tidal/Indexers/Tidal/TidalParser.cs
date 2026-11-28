@@ -34,7 +34,9 @@ namespace NzbDrone.Core.Indexers.Tidal
         private static string NormalizeForMatch(string text)
         {
             if (string.IsNullOrEmpty(text))
+            {
                 return "";
+            }
 
             // Strip leading "The "
             text = BeginningThe.Replace(text, "");
@@ -60,25 +62,99 @@ namespace NzbDrone.Core.Indexers.Tidal
             var torrentInfos = new List<ReleaseInfo>();
             var content = new HttpResponse<TidalSearchResponse>(response.HttpResponse).Content;
 
-            var jsonResponse = JObject.Parse(content).ToObject<TidalSearchResponse>();
-
-            var criteria = TidalRequestGenerator.Criteria;
-
-            // If criteria are blank, bail early with an empty result.
-            if (criteria == null || string.IsNullOrEmpty(criteria.ArtistQuery))
+            if (string.IsNullOrWhiteSpace(content))
             {
-                _logger.Error("Tidal parser is operating on a request that had no artist defined. Not great!");
-                return torrentInfos.ToArray();
+                return torrentInfos;
             }
 
-            // Deduplicate Tidal results
-            var allAlbums = jsonResponse.AlbumResults.Items
+            try
+            {
+                var json = JObject.Parse(content);
+
+                if (json["albums"] != null || json["tracks"] != null)
+                {
+                    ParseSearchResponse(json.ToObject<TidalSearchResponse>(), torrentInfos);
+                }
+                else if (json["items"] != null)
+                {
+                    ParseArtistAlbumsResponse(json.ToObject<TidalSearchResponse.Albums>(), torrentInfos);
+                }
+                else if (json["id"] != null && json["title"] != null)
+                {
+                    // Direct album lookup by Tidal metadata ID — accept directly
+                    var album = json.ToObject<TidalSearchResponse.Album>();
+                    if (album != null)
+                    {
+                        torrentInfos.AddRange(ProcessAlbumResult(album));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn(ex, $"Failed to parse Tidal response from {response.HttpRequest?.Url}");
+                return Array.Empty<ReleaseInfo>();
+            }
+
+            return torrentInfos
+                .GroupBy(r => r.Guid)
+                .Select(g => g.First())
+                .OrderByDescending(o => o.Size)
+                .ToArray();
+        }
+
+        private void ParseArtistAlbumsResponse(TidalSearchResponse.Albums albumsResponse, List<ReleaseInfo> torrentInfos)
+        {
+            var allAlbums = (albumsResponse?.Items ?? Array.Empty<TidalSearchResponse.Album>())
+                .Where(a => a != null)
                 .GroupBy(a => a.Id)
                 .Select(g => g.First())
                 .ToArray();
-            var strategy = (TidalSearchStrategy)Settings.SearchStrategy;
 
-            // Extract raw query strings from criteria
+            if (allAlbums.Length == 0)
+            {
+                return;
+            }
+
+            var criteria = TidalRequestGenerator.Criteria;
+            var strategy = (TidalSearchStrategy)(Settings?.SearchStrategy ?? 0);
+
+            IEnumerable<TidalSearchResponse.Album> matchedAlbums = allAlbums;
+            if (strategy != TidalSearchStrategy.Comprehensive && criteria is AlbumSearchCriteria albumCriteria && !string.IsNullOrEmpty(albumCriteria.AlbumTitle))
+            {
+                // Artist was already matched by exact Tidal ID; filter discography to the requested album.
+                // Returning empty when nothing matches lets Lidarr advance to the global search fallback tier.
+                matchedAlbums = allAlbums.Where(a => MatchAlbum(albumCriteria.AlbumTitle, a.Title));
+            }
+
+            foreach (var album in matchedAlbums)
+            {
+                torrentInfos.AddRange(ProcessAlbumResult(album));
+            }
+        }
+
+        private void ParseSearchResponse(TidalSearchResponse jsonResponse, List<ReleaseInfo> torrentInfos)
+        {
+            if (jsonResponse == null)
+            {
+                return;
+            }
+
+            var criteria = TidalRequestGenerator.Criteria;
+            if (criteria == null || string.IsNullOrEmpty(criteria.ArtistQuery))
+            {
+                _logger.Error("Tidal parser is operating on a request that had no artist defined.");
+                return;
+            }
+
+            // Deduplicate Tidal results
+            var allAlbums = (jsonResponse.AlbumResults?.Items ?? Array.Empty<TidalSearchResponse.Album>())
+                .Where(a => a != null)
+                .GroupBy(a => a.Id)
+                .Select(g => g.First())
+                .ToArray();
+
+            var strategy = (TidalSearchStrategy)(Settings?.SearchStrategy ?? 0);
+
             var searchArtist = criteria.Artist.Name;
             string searchAlbumTitle = null;
             if (criteria is AlbumSearchCriteria albumCriteria)
@@ -88,27 +164,23 @@ namespace NzbDrone.Core.Indexers.Tidal
 
             _logger.Trace($"Tidal search '{searchArtist}' (album: {searchAlbumTitle ?? "(none)"}): {allAlbums.Length} albums fetched, strategy: {strategy}");
 
-            // Filter
             IEnumerable<TidalSearchResponse.Album> matchedAlbums;
             if (strategy == TidalSearchStrategy.Comprehensive)
             {
-                // Comprehensive mode: skip filtering, pass through all results
                 matchedAlbums = allAlbums;
             }
             else if (searchAlbumTitle != null)
             {
-                // Fast mode: artist + album filter
                 matchedAlbums = allAlbums.Where(a =>
                     MatchArtist(searchArtist, a)
                     && MatchAlbum(searchAlbumTitle, a.Title));
             }
             else
             {
-                // Fast mode: artist-only filter (should retrieve all albums/EPs by the same artist, used in artist page view search)
                 matchedAlbums = allAlbums.Where(a => MatchArtist(searchArtist, a));
             }
 
-            // Fast mode: if there are zero good matches, pray that Tidal gave relevant results and hand over the top 50.
+            // Fast mode: if there are zero good matches, hand over the top 50 raw results
             var matchedArray = matchedAlbums.ToArray();
             if (matchedArray.Length == 0 && strategy != TidalSearchStrategy.Comprehensive)
             {
@@ -116,42 +188,45 @@ namespace NzbDrone.Core.Indexers.Tidal
                 matchedArray = allAlbums.Take(50).ToArray();
             }
 
-            var releases = matchedArray.Select(result => ProcessAlbumResult(result)).ToArray();
-
-            foreach (var task in releases)
+            foreach (var album in matchedArray)
             {
-                torrentInfos.AddRange(task);
+                torrentInfos.AddRange(ProcessAlbumResult(album));
             }
 
-            var processedAlbumIds = new HashSet<string>(matchedArray.Select(a => a.Id));
+            var processedAlbumIds = new HashSet<string>(matchedArray.Select(a => a.Id), StringComparer.Ordinal);
             var trackLimit = strategy == TidalSearchStrategy.Comprehensive ? 300 : 10;
+            var trackItems = jsonResponse.TrackResults?.Items ?? Array.Empty<TidalSearchResponse.Track>();
 
-            foreach (var track in jsonResponse.TrackResults.Items.Take(trackLimit))
+            foreach (var track in trackItems.Take(trackLimit))
             {
-                if (!processedAlbumIds.Contains(track.Album.Id))
+                if (track?.Album?.Id != null && processedAlbumIds.Add(track.Album.Id))
                 {
-                    var processTrackTask = ProcessTrackAlbumResultAsync(track);
+                    var processTrackTask = ProcessTrackAlbumResultAsync(track, strategy);
                     processTrackTask.Wait();
                     if (processTrackTask.Result != null)
+                    {
                         torrentInfos.AddRange(processTrackTask.Result);
+                    }
                 }
             }
-
-            return torrentInfos
-                .OrderByDescending(o => o.Size)
-                .ToArray();
         }
+
         // Returns true if *any of the artists* of an album are a match for the search artist
         private bool MatchArtist(string searchArtist, TidalSearchResponse.Album album)
         {
+            if (album?.Artists == null || album.Artists.Length == 0)
+            {
+                return false;
+            }
+
+            var normalizedSearch = NormalizeForMatch(searchArtist);
             return album.Artists.Any(a =>
-                NormalizeForMatch(a.Name).FuzzyMatch(NormalizeForMatch(searchArtist)) >= 0.7);
+                NormalizeForMatch(a?.Name).FuzzyMatch(normalizedSearch) >= 0.7);
         }
 
-        // Returns true if the album title string is a > 70% fuzzy match
+        // Returns true if the album title string is a >= 70% fuzzy match
         private bool MatchAlbum(string searchAlbum, string tidalTitle)
         {
-            // Both sides normalized through the same function (brackets stripped, accents removed, etc.)
             var score = NormalizeForMatch(searchAlbum).FuzzyMatch(NormalizeForMatch(tidalTitle));
 
             if (score >= 0.7)
@@ -166,38 +241,51 @@ namespace NzbDrone.Core.Indexers.Tidal
 
         private IEnumerable<ReleaseInfo> ProcessAlbumResult(TidalSearchResponse.Album result)
         {
+            if (result == null)
+            {
+                return Enumerable.Empty<ReleaseInfo>();
+            }
+
             // determine available audio qualities
             List<AudioQuality> qualityList = new() { AudioQuality.LOW, AudioQuality.HIGH };
 
-            if (result.MediaMetadata.Tags.Contains("HIRES_LOSSLESS"))
+            var tags = result.MediaMetadata?.Tags;
+            if (tags != null)
             {
-                qualityList.Add(AudioQuality.LOSSLESS);
-                qualityList.Add(AudioQuality.HI_RES_LOSSLESS);
+                if (tags.Contains("HIRES_LOSSLESS"))
+                {
+                    qualityList.Add(AudioQuality.LOSSLESS);
+                    qualityList.Add(AudioQuality.HI_RES_LOSSLESS);
+                }
+                else if (tags.Contains("LOSSLESS"))
+                {
+                    qualityList.Add(AudioQuality.LOSSLESS);
+                }
             }
-            else if (result.MediaMetadata.Tags.Contains("LOSSLESS"))
-                qualityList.Add(AudioQuality.LOSSLESS);
 
-            var quality = Enum.Parse<AudioQuality>(result.AudioQuality);
             return qualityList.Select(q => ToReleaseInfo(result, q));
         }
 
-        private async Task<IEnumerable<ReleaseInfo>> ProcessTrackAlbumResultAsync(TidalSearchResponse.Track result)
+        private async Task<IEnumerable<ReleaseInfo>> ProcessTrackAlbumResultAsync(TidalSearchResponse.Track result, TidalSearchStrategy strategy)
         {
             try
             {
                 var album = (await TidalAPI.Instance.Client.API.GetAlbum(result.Album.Id)).ToObject<TidalSearchResponse.Album>();
 
-                // Re-apply matching for track results
-                var criteria = TidalRequestGenerator.Criteria;
-                if (criteria != null)
+                if (strategy != TidalSearchStrategy.Comprehensive)
                 {
-                    if (!MatchArtist(criteria.Artist.Name, album))
-                        return null;
-
-                    if (criteria is AlbumSearchCriteria albumCriteria)
+                    var criteria = TidalRequestGenerator.Criteria;
+                    if (criteria != null)
                     {
-                        if (!MatchAlbum(albumCriteria.AlbumTitle, album.Title))
+                        if (!MatchArtist(criteria.Artist.Name, album))
+                        {
                             return null;
+                        }
+
+                        if (criteria is AlbumSearchCriteria albumCriteria && !MatchAlbum(albumCriteria.AlbumTitle, album.Title))
+                        {
+                            return null;
+                        }
                     }
                 }
 
@@ -224,12 +312,13 @@ namespace NzbDrone.Core.Indexers.Tidal
                 year = publishDate.Year;
             }
 
+            var artistName = x.Artists?.FirstOrDefault()?.Name ?? "Unknown Artist";
             var url = x.Url;
 
             var result = new ReleaseInfo
             {
                 Guid = $"Tidal-{x.Id}-{bitrate}",
-                Artist = x.Artists.First().Name,
+                Artist = artistName,
                 Album = x.Title,
                 DownloadUrl = url,
                 InfoUrl = url,
@@ -276,7 +365,7 @@ namespace NzbDrone.Core.Indexers.Tidal
             var size = x.Duration * bps;
 
             result.Size = size;
-            result.Title = $"{x.Artists.First().Name} - {x.Title}";
+            result.Title = $"{artistName} - {x.Title}";
 
             if (year > 0)
             {
