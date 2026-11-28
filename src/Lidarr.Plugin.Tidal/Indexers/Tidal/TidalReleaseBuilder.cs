@@ -228,11 +228,11 @@ namespace NzbDrone.Core.Indexers.Tidal
                     throw new NotImplementedException();
             }
 
-            // estimated sizing as tidal doesn't provide exact sizes in its api
+            // estimated sizing as tidal doesn't provide exact sizes in its api (compressed FLAC averages)
             var bps = bitrate switch
             {
-                AudioQuality.HI_RES_LOSSLESS => 1152000,
-                AudioQuality.LOSSLESS => 176400,
+                AudioQuality.HI_RES_LOSSLESS => 240000,
+                AudioQuality.LOSSLESS => 105000,
                 AudioQuality.HIGH => 40000,
                 AudioQuality.LOW => 12000,
                 _ => 40000
