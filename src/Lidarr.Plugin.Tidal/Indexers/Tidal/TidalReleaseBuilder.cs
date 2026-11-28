@@ -137,6 +137,7 @@ namespace NzbDrone.Core.Indexers.Tidal
             var combinedIds = string.Join("-", selectedAlbums.Select(a => a.Id));
             var totalDuration = selectedAlbums.Sum(a => a.Duration);
             var anyExplicit = selectedAlbums.Any(a => a.Explicit);
+            var searchInfoUrl = $"https://listen.tidal.com/search?q={Uri.EscapeDataString($"{artistName} {albumCriteria.AlbumTitle}")}";
 
             foreach (var bitrate in commonQualities)
             {
@@ -152,7 +153,8 @@ namespace NzbDrone.Core.Indexers.Tidal
                 };
 
                 var release = ToReleaseInfo(synthetic, bitrate, artistName, albumCriteria.AlbumTitle, anyMqa && bitrate == AudioQuality.LOSSLESS);
-                release.InfoUrl = selectedAlbums[0].Url;
+                release.InfoUrl = searchInfoUrl;
+                release.Title = release.Title.Replace(" [WEB]", $" [{selectedAlbums.Count} Releases] [WEB]", StringComparison.Ordinal);
                 torrentInfos.Add(release);
             }
 
