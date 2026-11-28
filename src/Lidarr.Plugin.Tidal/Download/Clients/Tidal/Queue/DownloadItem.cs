@@ -156,8 +156,10 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
             var duration = page["duration"]!.Value<int>();
 
             var ext = (await TidalAPI.Instance.Client.Downloader.GetExtensionForTrack(track, Bitrate)).TrimStart('.');
-            var outPath = Path.Combine(settings.DownloadPath, MetadataUtilities.GetFilledTemplate("%albumartist%/%album%/", ext, page, _tidalAlbum), MetadataUtilities.GetFilledTemplate("%volume% - %track% - %title%.%ext%", ext, page, _tidalAlbum));
-            var outDir = Path.GetDirectoryName(outPath)!;
+            var shortId = ID.Length >= 8 ? ID[..8] : ID;
+            var albumRelDir = MetadataUtilities.GetFilledTemplate("%albumartist%/%album%", ext, page, _tidalAlbum).TrimEnd('/', '\\');
+            var outDir = Path.Combine(settings.DownloadPath, $"{albumRelDir} [{shortId}]");
+            var outPath = Path.Combine(outDir, MetadataUtilities.GetFilledTemplate("%volume% - %track% - %title%.%ext%", ext, page, _tidalAlbum));
 
             DownloadFolder = outDir;
             if (!Directory.Exists(outDir))
