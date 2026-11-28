@@ -16,6 +16,7 @@ namespace NzbDrone.Core.Indexers.Tidal
         private const int ArtistAlbumsPageSize = 100;
         private const int ArtistAlbumsMaxPages = 3;
         private const int SearchMaxPages = 1;
+        private const int MaxAliasFallbackQueries = 2;
 
         private static readonly Regex TidalUrlRegex = new Regex(
             @"(?:https?://)?(?:(?:listen|www)\.)?tidal\.com/(?:browse/)?(?<type>artist|album)/(?<id>\d+)",
@@ -79,6 +80,18 @@ namespace NzbDrone.Core.Indexers.Tidal
             // Tier 3: Global text search fallback
             chain.AddTier(GetRequests($"{searchCriteria.ArtistQuery} {searchCriteria.AlbumQuery}"));
 
+            // Tier 4: Opposite-script alias fallback (e.g. Romanized <-> Japanese/CJK/Cyrillic)
+            var alternateQueries = CollectAlternateScriptQueries(searchCriteria, searchCriteria.AlbumQuery);
+            if (alternateQueries.Count > 0)
+            {
+                chain.AddTier();
+                foreach (var query in alternateQueries)
+                {
+                    Logger?.Debug($"Adding alternate-script Tidal search fallback: {query}");
+                    chain.Add(GetRequests(query));
+                }
+            }
+
             return chain;
         }
 
@@ -104,7 +117,82 @@ namespace NzbDrone.Core.Indexers.Tidal
             // Tier 2: Global text search fallback
             chain.AddTier(GetRequests(searchCriteria.ArtistQuery));
 
+            // Tier 3: Opposite-script alias fallback
+            var alternateQueries = CollectAlternateScriptQueries(searchCriteria, null);
+            if (alternateQueries.Count > 0)
+            {
+                chain.AddTier();
+                foreach (var query in alternateQueries)
+                {
+                    Logger?.Debug($"Adding alternate-script Tidal artist search fallback: {query}");
+                    chain.Add(GetRequests(query));
+                }
+            }
+
             return chain;
+        }
+
+        private static List<string> CollectAlternateScriptQueries(SearchCriteriaBase searchCriteria, string albumQuery)
+        {
+            var queries = new List<string>();
+            var aliases = searchCriteria.Artist?.Metadata?.Value?.Aliases;
+            if (aliases == null || aliases.Count == 0)
+            {
+                return queries;
+            }
+
+            var primaryArtist = searchCriteria.ArtistQuery ?? "";
+            var primaryIsNonLatin = HasNonLatinScript(primaryArtist);
+
+            var alternateAlbumTitle = searchCriteria.Albums?
+                .Where(a => a?.AlbumReleases?.Value != null)
+                .SelectMany(a => a.AlbumReleases.Value)
+                .Select(r => r?.Title)
+                .FirstOrDefault(t => !string.IsNullOrWhiteSpace(t) && HasNonLatinScript(t) != primaryIsNonLatin);
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var alias in aliases)
+            {
+                if (string.IsNullOrWhiteSpace(alias) ||
+                    string.Equals(alias, primaryArtist, StringComparison.OrdinalIgnoreCase) ||
+                    HasNonLatinScript(alias) == primaryIsNonLatin)
+                {
+                    continue;
+                }
+
+                var query = string.IsNullOrWhiteSpace(albumQuery)
+                    ? alias
+                    : $"{alias} {alternateAlbumTitle ?? albumQuery}";
+
+                if (seen.Add(query))
+                {
+                    queries.Add(query);
+                    if (queries.Count >= MaxAliasFallbackQueries)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            return queries;
+        }
+
+        private static bool HasNonLatinScript(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return false;
+            }
+
+            foreach (var ch in text)
+            {
+                if (ch > 0x024F && char.IsLetter(ch))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static List<string> CollectTidalAlbumIds(SearchCriteriaBase searchCriteria)
