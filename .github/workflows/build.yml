@@ -8,18 +8,21 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: write
 
 env:
-  # Stop wasting time caching packages
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
-  # Disable sending usage data to Microsoft
   DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_NOLOGO: true
   PLUGIN_NAME: Lidarr.Plugin.Tidal
   PLUGIN_VERSION: 10.1.0.${{ github.run_number }}
   MINIMUM_LIDARR_VERSION: 3.0.0.4855
-  DOTNET_VERSION: 8.0.405
+  DOTNET_VERSION: 8.0.x
 
 jobs:
   build:
@@ -34,52 +37,69 @@ jobs:
           submodules: true
           fetch-depth: 0
           tags: true
-      - name: Setup .NET Core
+
+      - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
-      - name: Create global.json
-        run: |
-          echo '{"sdk":{"version": "${{ env.DOTNET_VERSION }}"}}' > ./global.json
+          cache: true
+          cache-dependency-path: |
+            src/**/*.csproj
+            ext/Lidarr/src/NzbDrone.Core/Lidarr.Core.csproj
+            ext/Lidarr/src/NzbDrone.Common/Lidarr.Common.csproj
+
       - name: Generate metadata
         id: gen_meta
         run: |
-          echo "branch=${GITHUB_REF#refs/heads/}" | tr '/' '-'  >> $GITHUB_OUTPUT
+          echo "branch=${GITHUB_REF#refs/heads/}" | tr '/' '-' >> "$GITHUB_OUTPUT"
+
       - name: Update Version Info
         run: |
           sed -i'' -e "s/<AssemblyVersion>[0-9.*]\+<\/AssemblyVersion>/<AssemblyVersion>$PLUGIN_VERSION<\/AssemblyVersion>/g" src/Directory.Build.props
           sed -i'' -e "s/<AssemblyConfiguration>[\$()A-Za-z-]\+<\/AssemblyConfiguration>/<AssemblyConfiguration>${{ steps.gen_meta.outputs.branch }}<\/AssemblyConfiguration>/g" src/Directory.Build.props
           sed -i'' -e "s/<AssemblyVersion>[0-9.*]\+<\/AssemblyVersion>/<AssemblyVersion>$MINIMUM_LIDARR_VERSION<\/AssemblyVersion>/g" ext/Lidarr/src/Directory.Build.props
-      - name: Build
+
+      - name: Restore & Build
         run: |
-          dotnet restore src/*.sln /p:NuGetAudit=false
-          dotnet build src/*.sln /p:NuGetAudit=false -c Release -f ${{ matrix.framework }}
+          dotnet restore src/Lidarr.Plugin.Tidal.sln /p:NuGetAudit=false
+          dotnet build src/Lidarr.Plugin.Tidal.sln /p:NuGetAudit=false --no-restore -c Release -f ${{ matrix.framework }}
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PLUGIN_NAME }}.${{ matrix.framework }}
-          path: ./_plugins/net8.0/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.*
+          path: ./_plugins/${{ matrix.framework }}/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.*
+
       - name: Generate Changelog
         if: github.ref == 'refs/heads/dev'
         run: |
-          echo "Changelog:" > changelog.txt
-          git log --oneline $(git describe --tags --abbrev=0)..HEAD | awk '{print "- " substr($0, index($0,$2))}' >> changelog.txt
-      - name: Display Changelog
-        if: github.ref == 'refs/heads/dev'
-        run: cat changelog.txt
+          {
+            echo "Minimum Lidarr Version: ${{ env.MINIMUM_LIDARR_VERSION }}"
+            echo ""
+            echo "Changelog:"
+            LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            if [ -n "$LAST_TAG" ]; then
+              git log --oneline "${LAST_TAG}..HEAD" | awk '{print "- " substr($0, index($0,$2))}'
+            else
+              git log --oneline -n 20 | awk '{print "- " substr($0, index($0,$2))}'
+            fi
+          } > changelog.txt
+          cat changelog.txt
+
       - name: Zip Plugin
         if: github.ref == 'refs/heads/dev'
         run: |
-          sudo apt update && sudo apt install -y p7zip-full
-          7z a -tzip ${{ env.PLUGIN_NAME }}.net8.0.zip ./_plugins/net8.0/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.*
+          zip -j "${{ env.PLUGIN_NAME }}.${{ matrix.framework }}.zip" ./_plugins/${{ matrix.framework }}/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.*
+
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
         if: github.ref == 'refs/heads/dev'
         with:
           tag_name: ${{ env.PLUGIN_VERSION }}
           name: ${{ env.PLUGIN_VERSION }}
+          target_commitish: ${{ steps.gen_meta.outputs.branch }}
           body_path: changelog.txt
-          draft: true
+          draft: false
           prerelease: false
           files: |
-            ${{ env.PLUGIN_NAME }}.net8.0.zip
+            ${{ env.PLUGIN_NAME }}.${{ matrix.framework }}.zip
