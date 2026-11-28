@@ -59,10 +59,22 @@ namespace NzbDrone.Core.Indexers.Tidal
                     if (album != null)
                     {
                         var criteria = TidalRequestGenerator.Criteria;
+                        var pool = AddToSearchPool(new[] { album });
                         var artistOverride = TidalMetadataMatcher.GetArtistOverrideIfNeeded(criteria, album);
-                        var albumOverride = criteria is AlbumSearchCriteria albumCriteria
-                            ? TidalMetadataMatcher.GetAlbumOverrideIfNeeded(albumCriteria.AlbumTitle, album.Title)
-                            : null;
+                        string albumOverride = null;
+
+                        if (criteria is AlbumSearchCriteria albumCriteria)
+                        {
+                            var isDoubleASide = albumCriteria.AlbumTitle?.Contains(" / ", StringComparison.Ordinal) == true;
+                            var combinedAdded = TidalReleaseBuilder.TryAddCombinedSplitAlbumReleases(
+                                criteria, albumCriteria, pool, Settings, torrentInfos, _logger);
+
+                            if (!combinedAdded && (!isDoubleASide || TidalMetadataMatcher.MatchAlbumTitles(new[] { albumCriteria.AlbumTitle }, album.Title)))
+                            {
+                                albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(albumCriteria.AlbumTitle, album.Title);
+                            }
+                        }
+
                         torrentInfos.AddRange(TidalReleaseBuilder.ProcessAlbumResult(album, Settings, artistOverride, albumOverride));
                     }
                 }
