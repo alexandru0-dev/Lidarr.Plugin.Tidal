@@ -11,6 +11,8 @@ namespace NzbDrone.Core.Indexers.Tidal
         public TidalIndexerSettingsValidator()
         {
             RuleFor(x => x.ConfigPath).IsValidPath();
+            RuleFor(x => x.RateLimitMs).GreaterThanOrEqualTo(0);
+            RuleFor(x => x.MaxArtistAlbumPages).InclusiveBetween(1, 10);
         }
     }
 
@@ -35,6 +37,12 @@ namespace NzbDrone.Core.Indexers.Tidal
 
         [FieldDefinition(4, Type = FieldType.Checkbox, Label = "Exclude MQA", HelpText = "Skip LOSSLESS releases that Tidal still tags as MQA in its API metadata. Releases tagged as MQA otherwise include [MQA] in the release title for Release Profiles.", Advanced = true)]
         public bool ExcludeMqa { get; set; } = false;
+
+        [FieldDefinition(5, Type = FieldType.Number, Label = "Rate Limit", Unit = "ms", HelpText = "Minimum delay between Tidal API requests in milliseconds.", Advanced = true)]
+        public int RateLimitMs { get; set; } = 500;
+
+        [FieldDefinition(6, Type = FieldType.Number, Label = "Max Artist Album Pages", HelpText = "Maximum pages (100 items each) to fetch per artist discography. Keep at 1 unless searching artists with over 100 albums.", Advanced = true)]
+        public int MaxArtistAlbumPages { get; set; } = 1;
 
         // this is hardcoded so this doesn't need to exist except that it's required by the interface
         public string BaseUrl { get; set; } = "";

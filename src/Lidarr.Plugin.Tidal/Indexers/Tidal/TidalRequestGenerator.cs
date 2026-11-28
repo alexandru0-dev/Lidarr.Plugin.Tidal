@@ -426,11 +426,14 @@ namespace NzbDrone.Core.Indexers.Tidal
             yield return CreateAuthorizedRequest($"albums/{albumId}");
         }
 
+        private int GetArtistAlbumsMaxPages() => Math.Clamp(Settings?.MaxArtistAlbumPages ?? ArtistAlbumsMaxPages, 1, 10);
+
         private IEnumerable<IndexerRequest> GetArtistAlbumsRequests(string artistId)
         {
             EnsureValidToken();
 
-            for (var page = 0; page < ArtistAlbumsMaxPages; page++)
+            var maxPages = GetArtistAlbumsMaxPages();
+            for (var page = 0; page < maxPages; page++)
             {
                 var data = new Dictionary<string, string>
                 {
@@ -446,7 +449,8 @@ namespace NzbDrone.Core.Indexers.Tidal
         {
             EnsureValidToken();
 
-            for (var page = 0; page < ArtistAlbumsMaxPages; page++)
+            var maxPages = GetArtistAlbumsMaxPages();
+            for (var page = 0; page < maxPages; page++)
             {
                 var data = new Dictionary<string, string>
                 {

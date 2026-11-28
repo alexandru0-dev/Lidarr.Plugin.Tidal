@@ -19,7 +19,7 @@ namespace NzbDrone.Core.Indexers.Tidal
         public override bool SupportsRss => false;
         public override bool SupportsSearch => true;
         public override int PageSize => 100;
-        public override TimeSpan RateLimit => TimeSpan.FromMilliseconds(500);
+        public override TimeSpan RateLimit => TimeSpan.FromMilliseconds(Settings?.RateLimitMs ?? 500);
 
         private readonly ITidalProxy _tidalProxy;
 
