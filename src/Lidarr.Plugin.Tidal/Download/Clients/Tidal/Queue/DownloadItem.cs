@@ -67,6 +67,8 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
         public long TotalSize { get; private set; }
 
         public int FailedTracks { get; private set; }
+        public bool MqaDetected { get; private set; }
+        public string Message { get; private set; }
 
         private (string id, int chunks)[] _tracks;
         private TidalURL _tidalUrl;
@@ -83,7 +85,7 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
                     await semaphore.WaitAsync(cancellation);
                     try
                     {
-                        await DoTrackDownload(trackId, settings, cancellation);
+                        await DoTrackDownload(trackId, settings, logger, cancellation);
                         if (settings.DownloadDelay)
                         {
                             var delay = (float)Random.Shared.NextDouble() * (settings.DownloadDelayMax - settings.DownloadDelayMin) + settings.DownloadDelayMin;
@@ -105,13 +107,28 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
             }
 
             await Task.WhenAll(tasks);
+            var mqaMode = (MqaDetectionMode)settings.MqaDetection;
             if (FailedTracks > 0)
+            {
                 Status = DownloadItemStatus.Failed;
+            }
+            else if (MqaDetected && mqaMode == MqaDetectionMode.Fail)
+            {
+                Status = DownloadItemStatus.Failed;
+                Message = "MQA-encoded audio detected";
+            }
+            else if (MqaDetected && mqaMode == MqaDetectionMode.Warn)
+            {
+                Status = DownloadItemStatus.Warning;
+                Message = "MQA-encoded audio detected";
+            }
             else
+            {
                 Status = DownloadItemStatus.Completed;
+            }
         }
 
-        private async Task DoTrackDownload(string track, TidalSettings settings, CancellationToken cancellation = default)
+        private async Task DoTrackDownload(string track, TidalSettings settings, Logger logger, CancellationToken cancellation = default)
         {
             var page = await TidalAPI.Instance.Client.API.GetTrack(track, cancellation);
             var songTitle = API.CompleteTitleFromPage(page);
@@ -129,6 +146,15 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
 
             await TidalAPI.Instance.Client.Downloader.WriteRawTrackToFile(track, Bitrate, outPath, (i) => DownloadedSize++, cancellation);
             outPath = HandleAudioConversion(outPath, settings);
+
+            if (!MqaDetected &&
+                (MqaDetectionMode)settings.MqaDetection != MqaDetectionMode.Off &&
+                (Bitrate == AudioQuality.LOSSLESS || Bitrate == AudioQuality.HI_RES_LOSSLESS) &&
+                FFMPEG.DetectMqa(outPath))
+            {
+                MqaDetected = true;
+                logger.Warn($"MQA-encoded audio detected in '{Artist} - {Title}' ({Path.GetFileName(outPath)})");
+            }
 
             var plainLyrics = string.Empty;
             string syncLyrics = null;

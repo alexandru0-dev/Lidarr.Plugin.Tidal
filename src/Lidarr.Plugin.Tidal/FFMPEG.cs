@@ -1,11 +1,83 @@
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO;
 using System.Text.RegularExpressions;
 
 namespace NzbDrone.Core.Plugins;
 
 internal class FFMPEG
 {
+    private const ulong MqaSyncWord = 0xbe0498c88UL;
+    private const ulong MqaSyncMask = 0xFFFFFFFFFUL;
+
+    public static bool DetectMqa(string filePath)
+    {
+        try
+        {
+            using var proc = new Process()
+            {
+                StartInfo = new()
+                {
+                    FileName = "ffmpeg",
+                    Arguments = $"-v error -t 3 -i {EncodeParameterArgument(filePath)} -vn -ac 2 -f s32le -",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                }
+            };
+
+            proc.Start();
+            using var ms = new MemoryStream();
+            proc.StandardOutput.BaseStream.CopyTo(ms);
+            proc.StandardError.ReadToEnd();
+
+            if (!proc.WaitForExit(15000))
+            {
+                proc.Kill();
+                return false;
+            }
+
+            if (proc.ExitCode != 0)
+            {
+                return false;
+            }
+
+            return ScanPcmForMqaSync(ms.GetBuffer().AsSpan(0, (int)ms.Length));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool ScanPcmForMqaSync(ReadOnlySpan<byte> pcm)
+    {
+        // In s32le stereo, each frame is 8 bytes (left int32, right int32).
+        // 16-bit audio occupies bits 16..31 and 24-bit audio occupies bits 8..31;
+        // in both cases the MQA syncword lives in bits 16..23 of (left ^ right).
+        Span<ulong> buffers = stackalloc ulong[8];
+        var frameCount = pcm.Length / 8;
+
+        for (var i = 0; i < frameCount; i++)
+        {
+            var offset = i * 8;
+            var left = BinaryPrimitives.ReadUInt32LittleEndian(pcm.Slice(offset, 4));
+            var right = BinaryPrimitives.ReadUInt32LittleEndian(pcm.Slice(offset + 4, 4));
+            var xor = (left ^ right) >> 16;
+
+            for (var bit = 0; bit < 8; bit++)
+            {
+                buffers[bit] = ((buffers[bit] << 1) | ((xor >> bit) & 1UL)) & MqaSyncMask;
+                if (buffers[bit] == MqaSyncWord)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
     public static string[] ProbeCodecs(string filePath)
     {
         var (exitCode, output, errorOutput, a) = Call("ffprobe", $"-select_streams a -show_entries stream=codec_name:stream_tags=language -of default=nk=1:nw=1 {EncodeParameterArgument(filePath)}");

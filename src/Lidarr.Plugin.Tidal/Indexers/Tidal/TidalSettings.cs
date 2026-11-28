@@ -33,6 +33,9 @@ namespace NzbDrone.Core.Indexers.Tidal
         [FieldDefinition(3, Type = FieldType.Number, Label = "Early Download Limit", Unit = "days", HelpText = "Time before release date Lidarr will download from this indexer, empty is no limit", Advanced = true)]
         public int? EarlyReleaseLimit { get; set; }
 
+        [FieldDefinition(4, Type = FieldType.Checkbox, Label = "Exclude MQA", HelpText = "Skip LOSSLESS releases that Tidal still tags as MQA in its API metadata. Releases tagged as MQA otherwise include [MQA] in the release title for Release Profiles.", Advanced = true)]
+        public bool ExcludeMqa { get; set; } = false;
+
         // this is hardcoded so this doesn't need to exist except that it's required by the interface
         public string BaseUrl { get; set; } = "";
 

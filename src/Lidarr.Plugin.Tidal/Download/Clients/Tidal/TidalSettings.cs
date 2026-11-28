@@ -42,6 +42,9 @@ namespace NzbDrone.Core.Download.Clients.Tidal
         [FieldDefinition(5, Label = "Download Delay Maximum", HelpText = "Maximum download delay, in seconds.", Type = FieldType.Number)]
         public float DownloadDelayMax { get; set; } = 5.0f;
 
+        [FieldDefinition(6, Label = "MQA Detection", Type = FieldType.Select, SelectOptions = typeof(MqaDetectionMode), HelpText = "Scan downloaded lossless audio for stealth MQA encoding. Warn holds the release in Lidarr's Queue with a warning; Fail rejects it so Lidarr can blocklist and retry.", HelpTextWarning = "This requires FFMPEG to be available to Lidarr.", Advanced = true)]
+        public int MqaDetection { get; set; } = 0;
+
         public NzbDroneValidationResult Validate()
         {
             return new NzbDroneValidationResult(Validator.Validate(this));

@@ -572,6 +572,7 @@ namespace NzbDrone.Core.Indexers.Tidal
             List<AudioQuality> qualityList = new() { AudioQuality.LOW, AudioQuality.HIGH };
 
             var tags = result.MediaMetadata?.Tags;
+            var isMqa = tags != null && tags.Contains("MQA") && !tags.Contains("HIRES_LOSSLESS");
             if (tags != null)
             {
                 if (tags.Contains("HIRES_LOSSLESS"))
@@ -581,11 +582,14 @@ namespace NzbDrone.Core.Indexers.Tidal
                 }
                 else if (tags.Contains("LOSSLESS"))
                 {
-                    qualityList.Add(AudioQuality.LOSSLESS);
+                    if (!isMqa || !(Settings?.ExcludeMqa ?? false))
+                    {
+                        qualityList.Add(AudioQuality.LOSSLESS);
+                    }
                 }
             }
 
-            return qualityList.Select(q => ToReleaseInfo(result, q, artistOverride, albumOverride));
+            return qualityList.Select(q => ToReleaseInfo(result, q, artistOverride, albumOverride, isMqa && q == AudioQuality.LOSSLESS));
         }
 
         private async Task<IEnumerable<ReleaseInfo>> ProcessTrackAlbumResultAsync(
@@ -633,7 +637,7 @@ namespace NzbDrone.Core.Indexers.Tidal
             }
         }
 
-        private static ReleaseInfo ToReleaseInfo(TidalSearchResponse.Album x, AudioQuality bitrate, string artistOverride = null, string albumOverride = null)
+        private static ReleaseInfo ToReleaseInfo(TidalSearchResponse.Album x, AudioQuality bitrate, string artistOverride = null, string albumOverride = null, bool isMqa = false)
         {
             var publishDate = DateTime.UtcNow;
             var year = 0;
@@ -718,7 +722,14 @@ namespace NzbDrone.Core.Indexers.Tidal
                 result.Title += " [Explicit]";
             }
 
-            result.Title += $" [{format}] [WEB]";
+            result.Title += $" [{format}]";
+
+            if (isMqa)
+            {
+                result.Title += " [MQA]";
+            }
+
+            result.Title += " [WEB]";
 
             return result;
         }

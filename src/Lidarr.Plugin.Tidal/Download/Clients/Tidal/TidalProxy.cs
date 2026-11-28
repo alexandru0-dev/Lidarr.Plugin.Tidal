@@ -38,7 +38,7 @@ namespace NzbDrone.Core.Download.Clients.Tidal
             _taskQueue.SetSettings(settings);
 
             var listing = _taskQueue.GetQueueListing();
-            var completed = listing.Where(x => x.Status == DownloadItemStatus.Completed);
+            var completed = listing.Where(x => x.Status == DownloadItemStatus.Completed || x.Status == DownloadItemStatus.Warning || x.Status == DownloadItemStatus.Failed);
             var queue = listing.Where(x => x.Status == DownloadItemStatus.Queued);
             var current = listing.Where(x => x.Status == DownloadItemStatus.Downloading);
 
@@ -82,6 +82,11 @@ namespace NzbDrone.Core.Download.Clients.Tidal
                 title += " [Explicit]";
             }
 
+            if (x.MqaDetected)
+            {
+                title += " [MQA]";
+            }
+
             var item = new DownloadClientItem
             {
                 DownloadId = x.ID,
@@ -90,6 +95,7 @@ namespace NzbDrone.Core.Download.Clients.Tidal
                 RemainingSize = x.TotalSize - x.DownloadedSize,
                 RemainingTime = GetRemainingTime(x),
                 Status = x.Status,
+                Message = x.Message,
                 CanMoveFiles = true,
                 CanBeRemoved = true,
             };
