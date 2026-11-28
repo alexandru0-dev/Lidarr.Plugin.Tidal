@@ -204,13 +204,16 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
             await TidalAPI.Instance.Client.Downloader.ApplyMetadataToFile(track, outPath, MediaResolution.s640, plainLyrics, token: cancellation);
 
             var lidarrArtistName = RemoteAlbum?.Artist?.Name;
+            var lidarrAlbumTitle = RemoteAlbum?.Albums?.FirstOrDefault()?.Title;
             var lidarrArtistMbId = RemoteAlbum?.Artist?.Metadata?.Value?.ForeignArtistId;
             var lidarrAlbumGroupMbId = RemoteAlbum?.Albums?.FirstOrDefault()?.ForeignAlbumId;
             var needsArtistTagSync = !string.IsNullOrWhiteSpace(lidarrArtistName) &&
                                      !string.Equals(Artist, lidarrArtistName, StringComparison.OrdinalIgnoreCase);
+            var needsAlbumTagSync = !string.IsNullOrWhiteSpace(lidarrAlbumTitle) &&
+                                    !string.Equals(Title, lidarrAlbumTitle, StringComparison.OrdinalIgnoreCase);
             var hasMbIds = !string.IsNullOrWhiteSpace(lidarrArtistMbId) || !string.IsNullOrWhiteSpace(lidarrAlbumGroupMbId);
 
-            if (combinedTrackNumber.HasValue || needsArtistTagSync || hasMbIds)
+            if (combinedTrackNumber.HasValue || needsArtistTagSync || needsAlbumTagSync || hasMbIds)
             {
                 using var tagFile = TagLib.File.Create(outPath);
 
@@ -221,6 +224,11 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
                     tagFile.Tag.Disc = 1;
                     tagFile.Tag.DiscCount = 1;
                     tagFile.Tag.Album = Title;
+                }
+
+                if (needsAlbumTagSync)
+                {
+                    tagFile.Tag.Album = lidarrAlbumTitle;
                 }
 
                 if (needsArtistTagSync)
