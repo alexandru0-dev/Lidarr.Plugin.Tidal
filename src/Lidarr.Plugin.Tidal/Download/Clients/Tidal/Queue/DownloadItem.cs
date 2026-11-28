@@ -201,14 +201,28 @@ namespace NzbDrone.Core.Download.Clients.Tidal.Queue
 
             await TidalAPI.Instance.Client.Downloader.ApplyMetadataToFile(track, outPath, MediaResolution.s640, plainLyrics, token: cancellation);
 
-            if (combinedTrackNumber.HasValue)
+            var lidarrArtistName = RemoteAlbum?.Artist?.Name;
+            var needsArtistTagSync = !string.IsNullOrWhiteSpace(lidarrArtistName) &&
+                                     !string.Equals(Artist, lidarrArtistName, StringComparison.OrdinalIgnoreCase);
+
+            if (combinedTrackNumber.HasValue || needsArtistTagSync)
             {
                 using var tagFile = TagLib.File.Create(outPath);
-                tagFile.Tag.Track = (uint)combinedTrackNumber.Value;
-                tagFile.Tag.TrackCount = (uint)_tracks.Length;
-                tagFile.Tag.Disc = 1;
-                tagFile.Tag.DiscCount = 1;
-                tagFile.Tag.Album = Title;
+
+                if (combinedTrackNumber.HasValue)
+                {
+                    tagFile.Tag.Track = (uint)combinedTrackNumber.Value;
+                    tagFile.Tag.TrackCount = (uint)_tracks.Length;
+                    tagFile.Tag.Disc = 1;
+                    tagFile.Tag.DiscCount = 1;
+                    tagFile.Tag.Album = Title;
+                }
+
+                if (needsArtistTagSync)
+                {
+                    tagFile.Tag.AlbumArtists = new[] { lidarrArtistName };
+                }
+
                 tagFile.Save();
             }
 
