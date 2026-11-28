@@ -41,8 +41,8 @@ namespace NzbDrone.Core.Indexers.Tidal
         [FieldDefinition(5, Type = FieldType.Number, Label = "Rate Limit", Unit = "ms", HelpText = "Minimum delay between Tidal API requests in milliseconds.", Advanced = true)]
         public int RateLimitMs { get; set; } = 500;
 
-        [FieldDefinition(6, Type = FieldType.Number, Label = "Max Artist Album Pages", HelpText = "Maximum pages (100 items each) to fetch per artist discography. Keep at 1 unless searching artists with over 100 albums.", Advanced = true)]
-        public int MaxArtistAlbumPages { get; set; } = 1;
+        [FieldDefinition(6, Type = FieldType.Number, Label = "Max Artist Album Pages", HelpText = "Upper limit on pages (100 items each) to fetch per artist discography. Pagination automatically stops early when Tidal has no more items or a match is found.", Advanced = true)]
+        public int MaxArtistAlbumPages { get; set; } = 5;
 
         // this is hardcoded so this doesn't need to exist except that it's required by the interface
         public string BaseUrl { get; set; } = "";

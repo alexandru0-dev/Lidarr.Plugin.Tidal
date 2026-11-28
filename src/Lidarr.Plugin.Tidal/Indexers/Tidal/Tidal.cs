@@ -84,5 +84,10 @@ namespace NzbDrone.Core.Indexers.Tidal
                 Settings = Settings
             };
         }
+
+        protected override bool IsFullPage(System.Collections.Generic.IList<NzbDrone.Core.Parser.Model.ReleaseInfo> page)
+        {
+            return TidalParser.HasMorePages;
+        }
     }
 }

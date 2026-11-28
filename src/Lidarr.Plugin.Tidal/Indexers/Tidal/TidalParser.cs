@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using NLog;
@@ -23,7 +24,10 @@ namespace NzbDrone.Core.Indexers.Tidal
         private static readonly Regex StandardizeSingleQuotes = new Regex(@"[\u0060\u00B4\u2018\u2019]", RegexOptions.Compiled);
         private static readonly Regex RepeatingSpaces = new Regex(@"\s{2,}", RegexOptions.Compiled);
         private static readonly Regex TrailingBrackets = new Regex(@"\s*[\(\[{].*[\)\]}]\s*$", RegexOptions.Compiled);
+        private static readonly AsyncLocal<bool> LastPageHasMore = new();
         private readonly Logger _logger;
+
+        internal static bool HasMorePages => LastPageHasMore.Value;
 
         public TidalIndexerSettings Settings { get; set; }
 
@@ -60,6 +64,7 @@ namespace NzbDrone.Core.Indexers.Tidal
 
         public IList<ReleaseInfo> ParseResponse(IndexerResponse response)
         {
+            LastPageHasMore.Value = false;
             var torrentInfos = new List<ReleaseInfo>();
             var content = new HttpResponse<TidalSearchResponse>(response.HttpResponse).Content;
 
@@ -110,6 +115,11 @@ namespace NzbDrone.Core.Indexers.Tidal
 
         private void ParseArtistAlbumsResponse(TidalSearchResponse.Albums albumsResponse, List<ReleaseInfo> torrentInfos)
         {
+            var rawCount = albumsResponse?.Items?.Length ?? 0;
+            var hasMore = albumsResponse != null &&
+                          rawCount > 0 &&
+                          albumsResponse.Offset + rawCount < albumsResponse.TotalNumberOfItems;
+
             var allAlbums = (albumsResponse?.Items ?? Array.Empty<TidalSearchResponse.Album>())
                 .Where(a => a != null)
                 .GroupBy(a => a.Id)
@@ -118,6 +128,7 @@ namespace NzbDrone.Core.Indexers.Tidal
 
             if (allAlbums.Length == 0)
             {
+                LastPageHasMore.Value = false;
                 return;
             }
 
@@ -127,11 +138,17 @@ namespace NzbDrone.Core.Indexers.Tidal
             if (criteria is AlbumSearchCriteria albumCriteria)
             {
                 var candidateTitles = GetCandidateAlbumTitles(criteria);
+                var matchedAny = false;
 
                 foreach (var tidalAlbum in allAlbums)
                 {
                     var titleMatch = candidateTitles.Count > 0 && MatchAlbumTitles(candidateTitles, tidalAlbum.Title);
                     var metadataMatch = !titleMatch ? MatchAlbumByMetadata(criteria, tidalAlbum) : null;
+
+                    if (titleMatch || metadataMatch != null)
+                    {
+                        matchedAny = true;
+                    }
 
                     if (strategy == TidalSearchStrategy.Comprehensive || titleMatch || metadataMatch != null)
                     {
@@ -146,10 +163,13 @@ namespace NzbDrone.Core.Indexers.Tidal
                     }
                 }
 
+                // Stop paging early if we already found a matching album in Fast mode
+                LastPageHasMore.Value = hasMore && !(matchedAny && strategy != TidalSearchStrategy.Comprehensive);
                 return;
             }
 
             // Artist search: we already matched the exact Tidal artist ID
+            LastPageHasMore.Value = hasMore;
             foreach (var tidalAlbum in allAlbums)
             {
                 var artistOverride = GetArtistOverrideIfNeeded(criteria, tidalAlbum);
