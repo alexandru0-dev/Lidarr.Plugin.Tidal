@@ -32,14 +32,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: true
-          fetch-depth: 0
-          tags: true
+          fetch-depth: 1
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
           cache: true
@@ -65,7 +64,7 @@ jobs:
           dotnet build src/Lidarr.Plugin.Tidal.sln /p:NuGetAudit=false --no-restore -c Release -f ${{ matrix.framework }}
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.PLUGIN_NAME }}.${{ matrix.framework }}
           path: ./_plugins/${{ matrix.framework }}/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.*
@@ -73,6 +72,7 @@ jobs:
       - name: Generate Changelog
         if: github.ref == 'refs/heads/dev'
         run: |
+          git fetch --unshallow --tags || git fetch --tags
           {
             echo "Minimum Lidarr Version: ${{ env.MINIMUM_LIDARR_VERSION }}"
             echo ""
@@ -92,7 +92,7 @@ jobs:
           zip -j "${{ env.PLUGIN_NAME }}.${{ matrix.framework }}.zip" ./_plugins/${{ matrix.framework }}/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.*
 
       - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         if: github.ref == 'refs/heads/dev'
         with:
           tag_name: ${{ env.PLUGIN_VERSION }}
