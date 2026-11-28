@@ -35,7 +35,7 @@
 
           # Define your scripts/aliases
           scripts = [
-            (mkScript "build" ''dotnet build src/Lidarr.Plugin.Tidal/Lidarr.Plugin.Tidal.csproj /p:NuGetAudit=false -f net8.0 -c Release && cp _plugins/net8.0/Lidarr.Plugin.Tidal/Lidarr.Plugin.Tidal.* ~/lidarr/config/plugins/alexandru0-dev/Lidarr.Plugin.Tidal'')
+            (mkScript "build" ''dotnet build src/Lidarr.Plugin.Tidal/Lidarr.Plugin.Tidal.csproj /p:NuGetAudit=false /p:SolutionDir="$PWD/src/" -f net8.0 -c Release && cp _plugins/net8.0/Lidarr.Plugin.Tidal/Lidarr.Plugin.Tidal.* ~/lidarr/config/plugins/alexandru0-dev/Lidarr.Plugin.Tidal'')
           ];
         in
         {

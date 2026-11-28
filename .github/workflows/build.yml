@@ -61,7 +61,7 @@ jobs:
       - name: Restore & Build
         run: |
           dotnet restore src/Lidarr.Plugin.Tidal/Lidarr.Plugin.Tidal.csproj /p:NuGetAudit=false
-          dotnet build src/Lidarr.Plugin.Tidal/Lidarr.Plugin.Tidal.csproj /p:NuGetAudit=false --no-restore -c Release -f ${{ matrix.framework }}
+          dotnet build src/Lidarr.Plugin.Tidal/Lidarr.Plugin.Tidal.csproj /p:NuGetAudit=false /p:SolutionDir="$PWD/src/" --no-restore -c Release -f ${{ matrix.framework }}
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
