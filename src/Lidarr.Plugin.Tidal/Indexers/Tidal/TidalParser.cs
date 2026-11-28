@@ -104,10 +104,12 @@ namespace NzbDrone.Core.Indexers.Tidal
 
             if (criteria is AlbumSearchCriteria albumCriteria)
             {
+                var pool = AddToSearchPool(allAlbums);
                 var candidateTitles = TidalMetadataMatcher.GetCandidateAlbumTitles(criteria);
                 var matchedAny = false;
+                var isDoubleASide = albumCriteria.AlbumTitle?.Contains(" / ", StringComparison.Ordinal) == true;
                 var combinedAdded = TidalReleaseBuilder.TryAddCombinedSplitAlbumReleases(
-                    criteria, albumCriteria, allAlbums, Settings, torrentInfos, _logger);
+                    criteria, albumCriteria, pool, Settings, torrentInfos, _logger);
 
                 foreach (var tidalAlbum in allAlbums)
                 {
@@ -123,9 +125,13 @@ namespace NzbDrone.Core.Indexers.Tidal
                     {
                         var artistOverride = TidalMetadataMatcher.GetArtistOverrideIfNeeded(criteria, tidalAlbum);
                         string albumOverride = null;
-                        if (!combinedAdded && (titleMatch || metadataMatch != null))
+                        if (metadataMatch != null)
                         {
-                            albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(metadataMatch?.Title ?? albumCriteria.AlbumTitle, tidalAlbum.Title);
+                            albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(metadataMatch.Title, tidalAlbum.Title);
+                        }
+                        else if (titleMatch && !combinedAdded && !isDoubleASide)
+                        {
+                            albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(albumCriteria.AlbumTitle, tidalAlbum.Title);
                         }
 
                         torrentInfos.AddRange(TidalReleaseBuilder.ProcessAlbumResult(tidalAlbum, Settings, artistOverride, albumOverride));
@@ -243,11 +249,14 @@ namespace NzbDrone.Core.Indexers.Tidal
                 }
             }
 
+            var artistMatchedForPool = allAlbums.Where(a => TidalMetadataMatcher.MatchArtistNames(candidateArtists, a)).ToArray();
+            var pool = AddToSearchPool(artistMatchedForPool);
+            var isDoubleASide = albumCriteria?.AlbumTitle?.Contains(" / ", StringComparison.Ordinal) == true;
             var combinedAdded = albumCriteria != null &&
                                 TidalReleaseBuilder.TryAddCombinedSplitAlbumReleases(
                                     criteria,
                                     albumCriteria,
-                                    allAlbums.Where(a => TidalMetadataMatcher.MatchArtistNames(candidateArtists, a)).ToArray(),
+                                    pool,
                                     Settings,
                                     torrentInfos,
                                     _logger);
@@ -264,7 +273,7 @@ namespace NzbDrone.Core.Indexers.Tidal
                     {
                         albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(entry.MetadataMatch.Title, entry.Album.Title);
                     }
-                    else if (!combinedAdded && albumCriteria != null && TidalMetadataMatcher.MatchAlbumTitles(candidateAlbums, entry.Album.Title))
+                    else if (!combinedAdded && !isDoubleASide && albumCriteria != null && TidalMetadataMatcher.MatchAlbumTitles(candidateAlbums, entry.Album.Title))
                     {
                         albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(albumCriteria.AlbumTitle, entry.Album.Title);
                     }
@@ -288,6 +297,37 @@ namespace NzbDrone.Core.Indexers.Tidal
                         torrentInfos.AddRange(processTrackTask.Result);
                     }
                 }
+            }
+
+            // Re-check combined split album releases in case TrackResults added a missing single
+            if (!combinedAdded && albumCriteria != null && isDoubleASide)
+            {
+                var updatedPool = TidalRequestGenerator.SearchAlbums?.ToArray() ?? pool;
+                TidalReleaseBuilder.TryAddCombinedSplitAlbumReleases(
+                    criteria, albumCriteria, updatedPool, Settings, torrentInfos, _logger);
+            }
+        }
+
+        private static TidalSearchResponse.Album[] AddToSearchPool(IEnumerable<TidalSearchResponse.Album> albums)
+        {
+            var pool = TidalRequestGenerator.SearchAlbums;
+            if (pool == null)
+            {
+                return albums.Where(a => a != null).GroupBy(a => a.Id).Select(g => g.First()).ToArray();
+            }
+
+            lock (pool)
+            {
+                var existingIds = new HashSet<string>(pool.Select(a => a.Id), StringComparer.Ordinal);
+                foreach (var album in albums)
+                {
+                    if (album?.Id != null && existingIds.Add(album.Id))
+                    {
+                        pool.Add(album);
+                    }
+                }
+
+                return pool.ToArray();
             }
         }
 
@@ -313,6 +353,7 @@ namespace NzbDrone.Core.Indexers.Tidal
                     }
 
                     artistOverride = TidalMetadataMatcher.GetArtistOverrideIfNeeded(criteria, album);
+                    AddToSearchPool(new[] { album });
 
                     if (criteria is AlbumSearchCriteria albumCriteria)
                     {
@@ -324,7 +365,15 @@ namespace NzbDrone.Core.Indexers.Tidal
                             return null;
                         }
 
-                        albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(metadataMatch?.Title ?? albumCriteria.AlbumTitle, album.Title);
+                        var isDoubleASide = albumCriteria.AlbumTitle?.Contains(" / ", StringComparison.Ordinal) == true;
+                        if (metadataMatch != null)
+                        {
+                            albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(metadataMatch.Title, album.Title);
+                        }
+                        else if (!isDoubleASide)
+                        {
+                            albumOverride = TidalMetadataMatcher.GetAlbumOverrideIfNeeded(albumCriteria.AlbumTitle, album.Title);
+                        }
                     }
                 }
 

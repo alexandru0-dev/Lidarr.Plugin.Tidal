@@ -16,8 +16,10 @@ namespace NzbDrone.Core.Indexers.Tidal
         private const int SearchMaxPages = 1;
 
         private static readonly AsyncLocal<SearchCriteriaBase> SearchCriteria = new();
+        private static readonly AsyncLocal<List<TidalSearchResponse.Album>> AccumulatedAlbums = new();
 
         public static SearchCriteriaBase Criteria => SearchCriteria.Value;
+        internal static List<TidalSearchResponse.Album> SearchAlbums => AccumulatedAlbums.Value;
 
         public TidalIndexerSettings Settings { get; set; }
         public Logger Logger { get; set; }
@@ -39,6 +41,7 @@ namespace NzbDrone.Core.Indexers.Tidal
         public IndexerPageableRequestChain GetSearchRequests(AlbumSearchCriteria searchCriteria)
         {
             SearchCriteria.Value = searchCriteria;
+            AccumulatedAlbums.Value = new List<TidalSearchResponse.Album>();
 
             var chain = new IndexerPageableRequestChain();
             var aggregateAll = searchCriteria.InteractiveSearch ||
@@ -113,6 +116,7 @@ namespace NzbDrone.Core.Indexers.Tidal
         public IndexerPageableRequestChain GetSearchRequests(ArtistSearchCriteria searchCriteria)
         {
             SearchCriteria.Value = searchCriteria;
+            AccumulatedAlbums.Value = new List<TidalSearchResponse.Album>();
 
             var chain = new IndexerPageableRequestChain();
             var aggregateAll = searchCriteria.InteractiveSearch ||
