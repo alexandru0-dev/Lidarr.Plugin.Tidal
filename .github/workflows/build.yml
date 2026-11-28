@@ -10,7 +10,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -77,7 +77,7 @@ jobs:
             echo "Minimum Lidarr Version: ${{ env.MINIMUM_LIDARR_VERSION }}"
             echo ""
             echo "Changelog:"
-            LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            LAST_TAG=$(git describe --tags --abbrev=0 HEAD~1 2>/dev/null || true)
             if [ -n "$LAST_TAG" ]; then
               git log --oneline "${LAST_TAG}..HEAD" | awk '{print "- " substr($0, index($0,$2))}'
             else
