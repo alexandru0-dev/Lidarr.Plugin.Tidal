@@ -14,7 +14,7 @@ namespace NzbDrone.Core.Indexers.Tidal
     public class TidalRequestGenerator : IIndexerRequestGenerator
     {
         private const int ArtistAlbumsPageSize = 100;
-        private const int ArtistAlbumsMaxPages = 3;
+        private const int ArtistAlbumsMaxPages = 1;
         private const int SearchMaxPages = 1;
         private const int MaxAliasFallbackQueries = 2;
 
@@ -51,9 +51,41 @@ namespace NzbDrone.Core.Indexers.Tidal
             SearchCriteria.Value = searchCriteria;
 
             var chain = new IndexerPageableRequestChain();
+            var aggregateAll = searchCriteria.InteractiveSearch ||
+                               (TidalSearchStrategy)(Settings?.SearchStrategy ?? 0) == TidalSearchStrategy.Comprehensive;
+
+            var tidalAlbumIds = CollectTidalAlbumIds(searchCriteria);
+            var tidalArtistIds = CollectTidalArtistIds(searchCriteria);
+            var (includeAlbums, includeEpsAndSingles) = DetermineArtistAlbumFilters(searchCriteria);
+            var alternateQueries = CollectAlternateScriptQueries(searchCriteria, searchCriteria.AlbumQuery);
+
+            if (aggregateAll)
+            {
+                chain.AddTier();
+                foreach (var albumId in tidalAlbumIds)
+                {
+                    Logger?.Debug($"Using Tidal album metadata link ID: {albumId}");
+                    chain.Add(GetAlbumRequests(albumId));
+                }
+
+                foreach (var artistId in tidalArtistIds)
+                {
+                    Logger?.Debug($"Using Tidal artist metadata link ID: {artistId}");
+                    AddArtistRequests(chain, artistId, includeAlbums, includeEpsAndSingles);
+                }
+
+                chain.Add(GetRequests($"{searchCriteria.ArtistQuery} {searchCriteria.AlbumQuery}"));
+
+                foreach (var query in alternateQueries)
+                {
+                    Logger?.Debug($"Adding alternate-script Tidal search: {query}");
+                    chain.Add(GetRequests(query));
+                }
+
+                return chain;
+            }
 
             // Tier 1: Direct Tidal album metadata links (most exact)
-            var tidalAlbumIds = CollectTidalAlbumIds(searchCriteria);
             if (tidalAlbumIds.Count > 0)
             {
                 chain.AddTier();
@@ -65,15 +97,13 @@ namespace NzbDrone.Core.Indexers.Tidal
             }
 
             // Tier 2: Tidal artist metadata links (single or multiple artists from artist/albums/tracks)
-            var tidalArtistIds = CollectTidalArtistIds(searchCriteria);
             if (tidalArtistIds.Count > 0)
             {
                 chain.AddTier();
                 foreach (var artistId in tidalArtistIds)
                 {
                     Logger?.Debug($"Using Tidal artist metadata link ID: {artistId}");
-                    chain.Add(GetArtistAlbumsRequests(artistId));
-                    chain.Add(GetArtistEpsAndSinglesRequests(artistId));
+                    AddArtistRequests(chain, artistId, includeAlbums, includeEpsAndSingles);
                 }
             }
 
@@ -81,7 +111,6 @@ namespace NzbDrone.Core.Indexers.Tidal
             chain.AddTier(GetRequests($"{searchCriteria.ArtistQuery} {searchCriteria.AlbumQuery}"));
 
             // Tier 4: Opposite-script alias fallback (e.g. Romanized <-> Japanese/CJK/Cyrillic)
-            var alternateQueries = CollectAlternateScriptQueries(searchCriteria, searchCriteria.AlbumQuery);
             if (alternateQueries.Count > 0)
             {
                 chain.AddTier();
@@ -100,17 +129,40 @@ namespace NzbDrone.Core.Indexers.Tidal
             SearchCriteria.Value = searchCriteria;
 
             var chain = new IndexerPageableRequestChain();
+            var aggregateAll = searchCriteria.InteractiveSearch ||
+                               (TidalSearchStrategy)(Settings?.SearchStrategy ?? 0) == TidalSearchStrategy.Comprehensive;
+
+            var tidalArtistIds = CollectTidalArtistIds(searchCriteria);
+            var alternateQueries = CollectAlternateScriptQueries(searchCriteria, null);
+
+            if (aggregateAll)
+            {
+                chain.AddTier();
+                foreach (var artistId in tidalArtistIds)
+                {
+                    Logger?.Debug($"Using Tidal artist metadata link ID: {artistId}");
+                    AddArtistRequests(chain, artistId, includeAlbums: true, includeEpsAndSingles: true);
+                }
+
+                chain.Add(GetRequests(searchCriteria.ArtistQuery));
+
+                foreach (var query in alternateQueries)
+                {
+                    Logger?.Debug($"Adding alternate-script Tidal artist search: {query}");
+                    chain.Add(GetRequests(query));
+                }
+
+                return chain;
+            }
 
             // Tier 1: Tidal artist metadata links
-            var tidalArtistIds = CollectTidalArtistIds(searchCriteria);
             if (tidalArtistIds.Count > 0)
             {
                 chain.AddTier();
                 foreach (var artistId in tidalArtistIds)
                 {
                     Logger?.Debug($"Using Tidal artist metadata link ID: {artistId}");
-                    chain.Add(GetArtistAlbumsRequests(artistId));
-                    chain.Add(GetArtistEpsAndSinglesRequests(artistId));
+                    AddArtistRequests(chain, artistId, includeAlbums: true, includeEpsAndSingles: true);
                 }
             }
 
@@ -118,7 +170,6 @@ namespace NzbDrone.Core.Indexers.Tidal
             chain.AddTier(GetRequests(searchCriteria.ArtistQuery));
 
             // Tier 3: Opposite-script alias fallback
-            var alternateQueries = CollectAlternateScriptQueries(searchCriteria, null);
             if (alternateQueries.Count > 0)
             {
                 chain.AddTier();
@@ -130,6 +181,45 @@ namespace NzbDrone.Core.Indexers.Tidal
             }
 
             return chain;
+        }
+
+        private void AddArtistRequests(IndexerPageableRequestChain chain, string artistId, bool includeAlbums, bool includeEpsAndSingles)
+        {
+            if (includeAlbums)
+            {
+                chain.Add(GetArtistAlbumsRequests(artistId));
+            }
+
+            if (includeEpsAndSingles)
+            {
+                chain.Add(GetArtistEpsAndSinglesRequests(artistId));
+            }
+        }
+
+        private static (bool IncludeAlbums, bool IncludeEpsAndSingles) DetermineArtistAlbumFilters(AlbumSearchCriteria searchCriteria)
+        {
+            var types = searchCriteria.Albums?
+                .Select(a => a?.AlbumType)
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (types == null || types.Count == 0)
+            {
+                return (true, true);
+            }
+
+            var includeAlbums = types.Any(t =>
+                string.Equals(t, "Album", StringComparison.OrdinalIgnoreCase) ||
+                (!string.Equals(t, "EP", StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(t, "Single", StringComparison.OrdinalIgnoreCase)));
+
+            var includeEpsAndSingles = types.Any(t =>
+                string.Equals(t, "EP", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(t, "Single", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(t, "Album", StringComparison.OrdinalIgnoreCase));
+
+            return (includeAlbums, includeEpsAndSingles);
         }
 
         private static List<string> CollectAlternateScriptQueries(SearchCriteriaBase searchCriteria, string albumQuery)
